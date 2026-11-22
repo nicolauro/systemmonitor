@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone, Default)]
 pub struct SystemInfo {
     pub cpu_usage: f32,
     pub ram_total: u64,

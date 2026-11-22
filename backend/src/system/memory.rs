@@ -1,6 +1,6 @@
 use sysinfo::System;
 
-pub fn get_memory_usage() -> Result<MemoryInfo, Box<dyn std::error::Error>> {
+pub fn get_memory_usage() -> Result<MemoryInfo, Box<dyn std::error::Error + Send + Sync>> {
     let mut system = System::new()?;
 
     system.refresh_memory();

@@ -1,8 +1,7 @@
 use sysinfo::System;
 
-pub fn get_cpu_usage() -> f32 {
-    let mut system = System::new()
-        .expect("Error, System::new, cpu.rs");
+pub fn get_cpu_usage() -> Result<f32, Box<dyn std::error::Error + Send + Sync>> {
+    let mut system = System::new()?;
 
     system.refresh_cpu_usage();
 
@@ -13,5 +12,5 @@ pub fn get_cpu_usage() -> f32 {
     system.refresh_cpu_usage();
 
     //return wenn ohne ;
-    system.global_cpu_usage()
+    Ok(system.global_cpu_usage())
 }

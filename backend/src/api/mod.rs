@@ -1,15 +1,39 @@
-use axum::{routing::get, Json, Router};
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        State,
+    },
+    response::IntoResponse,
+    routing::get, 
+    Json, 
+    Router
+};
+
+use std::{
+    error::Error,
+    sync::Arc,
+    time::Duration,
+};
+
+use tokio::sync::RwLock;
+use tokio::time::{self, MissedTickBehavior};
+
+use tower_http::cors::CorsLayer;
 
 use crate::models::SystemInfo;
 use crate::system::{cpu, memory};
 
-async fn get_system_info() -> Json<SystemInfo> {
-    let cpu_usage = cpu::get_cpu_usage();
+//Gemeinsamer Zustand für alle API-Anfragen
+type SharedSystemInfo = Arc<RwLock<SystemInfo>>;
 
-    let ram = memory::get_memory_usage()
-        .expect("Fehler beim Abrufen des Arbeitsspeichers");
+// CPU und RAM gemeinsam abfragen
+fn collect_system_info() -> Result<SystemInfo, Box<dyn Error + Send + Sync>> {
 
-    Json(SystemInfo {
+    let cpu_usage = cpu::get_cpu_usage()?;
+
+    let ram = memory::get_memory_usage()?;
+
+    Ok(SystemInfo {
         cpu_usage,
         ram_total: ram.total,
         ram_used: ram.used,
@@ -17,7 +41,106 @@ async fn get_system_info() -> Json<SystemInfo> {
     })
 }
 
+
+// Hintergrundtask starten
+fn start_background_task(state: SharedSystemInfo) {
+
+    tokio::spawn(async move {
+
+        let mut interval = time::interval(
+            Duration::from_secs(1)
+        );
+
+        interval.set_missed_tick_behavior(
+            MissedTickBehavior::Skip
+        );
+
+        loop {
+
+            // Auf den nächsten Messzeitpunkt warten
+            interval.tick().await;
+
+            // Systemabfrage auf einem Blocking-Thread starten
+            let result = tokio::task::spawn_blocking(
+                collect_system_info
+            ).await;
+
+            match result {
+
+                Ok(Ok(system_info)) => {
+
+                    // Cache aktualisieren
+                    *state.write().await = system_info;
+
+                }
+
+                Ok(Err(error)) => {
+                    eprintln!("Systemabfrage fehlgeschlagen: {error}");
+                }
+
+                Err(error) => {
+                    eprintln!("Blocking-Task fehlgeschlagen: {error}");
+                }
+            }
+        }
+    });
+}
+
+
+// HTTP API
+async fn get_system_info(
+    State(state): State<SharedSystemInfo>
+) -> Json<SystemInfo> {
+
+    let system_info = state.read().await;
+
+    Json(system_info.clone())
+}
+
+// NEU: Nimmt die Verbindung entgegen und wechselt auf WebSocket
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<SharedSystemInfo>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+// NEU: Schickt jede Sekunde die Daten aus dem Cache an den verbundenen Client
+async fn handle_socket(mut socket: WebSocket, state: SharedSystemInfo) {
+    let mut interval = time::interval(Duration::from_secs(1));
+    interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+    loop {
+        interval.tick().await;
+
+        let payload = {
+            let system_info = state.read().await;
+            serde_json::to_string(&*system_info)
+        };
+
+        if let Ok(json_text) = payload {
+            if socket.send(Message::Text(json_text.into())).await.is_err() {
+                break;
+            }
+        }
+    }
+}
+
+// Router erstellen
 pub fn create_router() -> Router {
+
+    let state = Arc::new(
+        RwLock::new(SystemInfo::default())
+    );
+
+    // Hintergrundtask starten
+    start_background_task(
+        Arc::clone(&state)
+    );
+
     Router::new()
         .route("/api/system", get(get_system_info))
+        .route("/ws", get(ws_handler))
+        .layer(CorsLayer::permissive())
+        .with_state(state)
 }
